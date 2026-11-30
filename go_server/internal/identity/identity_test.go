@@ -58,6 +58,62 @@ func TestTitlesMatchBySignificantTokensDoesNotMergeDistinctPrinceTitles(t *testi
 	}
 }
 
+func TestTitlesMatchBySignificantTokensSingleWordNeedsSingleWord(t *testing.T) {
+	unrelated := []string{
+		"Defective reincarnator becomes the ultimate teacher",
+		"The demon lord who returned after 3000 years ~ the strongest reincarnator aims for world domination ~",
+		"The invincible summoner who crawled up from level 1: i'll beat all the reincarnators in the secret dungeon",
+		"The reincarnator who repaired junk in the lower slums",
+	}
+	for _, other := range unrelated {
+		if identity.TitlesMatchBySignificantTokens("Reincarnator", other) {
+			t.Fatalf("one-word title must not token-match %q", other)
+		}
+		if identity.TitlesMatchBySignificantTokens(other, "Reincarnator") {
+			t.Fatalf("one-word title must not token-match %q (reversed)", other)
+		}
+	}
+	if !identity.TitlesMatchBySignificantTokens("Executioner", "The executioner") {
+		t.Fatal("article variants of a one-word title should still match")
+	}
+}
+
+func TestTitlesArePrefixMatchRejectsShortUnqualifiedPrefix(t *testing.T) {
+	for _, other := range []string{
+		"Reincarnator's journey to immortality",
+		"Reincarnator's stream",
+		"The reincarnator masters the axe",
+	} {
+		if identity.TitlesArePrefixMatch("Reincarnator", other) {
+			t.Fatalf("short title must not prefix-match %q", other)
+		}
+	}
+}
+
+func TestTitlesArePrefixMatchKeepsPublisherQualifierVariants(t *testing.T) {
+	if !identity.TitlesArePrefixMatch("Reincarnator (manhwa)", "Reincarnator") {
+		t.Fatal("parenthetical qualifier should keep matching the base title")
+	}
+	if !identity.TitlesArePrefixMatch("Reincarnator", "Reincarnator (alla)") {
+		t.Fatal("base title should match its qualified variant")
+	}
+	if !identity.TitlesArePrefixMatch("Executioner", "The executioner") {
+		t.Fatal("identical keys must match")
+	}
+	for _, pair := range [][2]string{
+		{"Pick me up!", "Pick me up ( infinite gacha )"},
+		{"Estio", "Estio [all chapters]"},
+		{"Morpheus", "Morpheus [full ver.]"},
+	} {
+		if !identity.TitlesArePrefixMatch(pair[0], pair[1]) {
+			t.Fatalf("%q should match its bracketed variant %q", pair[0], pair[1])
+		}
+	}
+	if identity.TitlesArePrefixMatch("Reincarnator", "Reincarnator (manhwa) stream of fire") {
+		t.Fatal("text after the bracket is not a qualifier-only variant")
+	}
+}
+
 func TestBuildIdentityKeyFromTitles(t *testing.T) {
 	key := identity.BuildIdentityKeyFromTitles(
 		[]string{"The duke's daughter tames the beast"},
@@ -79,7 +135,7 @@ func TestTitleMatchKeyUsesUnicodeOnlyWhenASCIIKeyIsEmpty(t *testing.T) {
 		"The executioner": "executioner",
 		"Café terrace":    "cafterrace",
 		"菜鳥白魔法師塞西爾本非我愛": "菜鳥白魔法師塞西爾本非我愛",
-		"イジめてごっこ。":       "イジめてごっこ",
+		"イジめてごっこ。":      "イジめてごっこ",
 	}
 	for title, want := range tests {
 		if got := identity.TitleMatchKey(title); got != want {

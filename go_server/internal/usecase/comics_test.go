@@ -343,10 +343,10 @@ func TestComicServiceUpdateRatingSkipsDiscoveryCheckForOverlappingTitles(t *test
 	longTitle := "I may be a beginner, but i'm actually a level 99 overpowered player"
 	shortTitle := "I may be a beginner, but i'm actually"
 	repo.comics[1] = domain.Comic{
-		ID:       1,
-		Titles:   []string{shortTitle, longTitle},
-		ComType:  3,
-		Track:    true,
+		ID:      1,
+		Titles:  []string{shortTitle, longTitle},
+		ComType: 3,
+		Track:   true,
 	}
 	repo.comics[2] = domain.Comic{
 		ID:      2,
@@ -364,6 +364,68 @@ func TestComicServiceUpdateRatingSkipsDiscoveryCheckForOverlappingTitles(t *test
 	}
 	if updated.Rating != 4 {
 		t.Fatalf("expected rating 4, got %d", updated.Rating)
+	}
+}
+
+func TestComicServiceUpdateCanCleanPollutedTitles(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryComicRepo()
+	repo.comics[33616] = domain.Comic{
+		ID: 33616,
+		Titles: []string{
+			"Reincarnator",
+			"Reincarnator (alla)",
+			"Reincarnator (manhwa)",
+			"The reincarnator who repaired junk in the lower slums",
+			"The demon lord who returned after 3000 years ~ the strongest reincarnator aims for world domination ~",
+		},
+		ComType: 3,
+		Track:   true,
+	}
+	repo.comics[11694] = domain.Comic{
+		ID:      11694,
+		Titles:  []string{"Defective reincarnator becomes the ultimate teacher"},
+		ComType: 3,
+	}
+	repo.nextID = 40000
+
+	svc := NewComicService(repo, nil)
+	cleaned := []string{"Reincarnator", "Reincarnator (alla)", "Reincarnator (manhwa)"}
+	updated, err := svc.Update(ctx, 33616, domain.ComicPatch{Titles: &cleaned})
+	if err != nil {
+		t.Fatalf("removing titles must not raise a conflict, got %v", err)
+	}
+	if len(updated.Titles) != 3 {
+		t.Fatalf("expected 3 titles, got %#v", updated.Titles)
+	}
+}
+
+func TestComicServiceUpdateOnlyChecksAddedTitles(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryComicRepo()
+	repo.comics[1] = domain.Comic{
+		ID:      1,
+		Titles:  []string{"Reincarnator", "Reincarnator (manhwa)"},
+		ComType: 3,
+	}
+	repo.comics[2] = domain.Comic{
+		ID:      2,
+		Titles:  []string{"Defective reincarnator becomes the ultimate teacher"},
+		ComType: 3,
+	}
+	repo.comics[3] = domain.Comic{ID: 3, Titles: []string{"Solo leveling"}, ComType: 3}
+	repo.nextID = 4
+	svc := NewComicService(repo, nil)
+
+	renamed := []string{"Reincarnator", "Reincarnator (manhwa)", "Reincarnator (alla)"}
+	if _, err := svc.Update(ctx, 1, domain.ComicPatch{Titles: &renamed}); err != nil {
+		t.Fatalf("adding a qualified variant of its own title must succeed, got %v", err)
+	}
+
+	stolen := []string{"Reincarnator", "Solo Leveling"}
+	_, err := svc.Update(ctx, 1, domain.ComicPatch{Titles: &stolen})
+	if !errors.Is(err, domain.ErrDiscoveryKeyConflict) {
+		t.Fatalf("adding another comic's exact title must still conflict, got %v", err)
 	}
 }
 

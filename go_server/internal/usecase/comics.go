@@ -102,7 +102,7 @@ func (s *ComicService) Create(ctx context.Context, comic domain.Comic) (domain.C
 		if !hasNonEmptyTitle(comic.Titles) {
 			return fmt.Errorf("%w: titles should be a non-empty list of strings", domain.ErrInvalidComicPayload)
 		}
-		if dupErr := s.rejectDuplicate(ctx, repo, comic, 0); dupErr != nil {
+		if dupErr := s.rejectDuplicate(ctx, repo, comic, comic.Titles, 0); dupErr != nil {
 			if errors.Is(dupErr, domain.ErrDiscoveryKeyConflict) {
 				s.observer.ObserveConflict("create")
 			}
@@ -136,6 +136,8 @@ func (s *ComicService) Update(ctx context.Context, id int, patch domain.ComicPat
 		}
 		previousChap := current.CurrentChap
 		previousLastUpdate := current.LastUpdate
+		previousTitles := append([]string(nil), current.Titles...)
+		previousComType := current.ComType
 		applyComicPatch(&current, patch)
 		current.Titles = identity.NormalizeTitleVariants(current.Titles, current.ComType)
 		if patch.Titles != nil && !hasNonEmptyTitle(current.Titles) {
@@ -147,7 +149,8 @@ func (s *ComicService) Update(ctx context.Context, id int, patch domain.ComicPat
 			current.LastUpdate = previousLastUpdate
 		}
 		if !current.Deleted && patchAffectsDiscoveryIdentity(patch) {
-			if dupErr := s.rejectDuplicate(ctx, repo, current, id); dupErr != nil {
+			titlesToCheck := titlesNeedingDuplicateCheck(previousTitles, previousComType, current)
+			if dupErr := s.rejectDuplicate(ctx, repo, current, titlesToCheck, id); dupErr != nil {
 				if errors.Is(dupErr, domain.ErrDiscoveryKeyConflict) {
 					s.observer.ObserveConflict("update")
 				}
@@ -170,13 +173,36 @@ func (s *ComicService) Update(ctx context.Context, id int, patch domain.ComicPat
 	return updated, nil
 }
 
+// titlesNeedingDuplicateCheck limits an edit's duplicate check to titles the comic did
+// not already own. Titles it kept (or removed) were accepted earlier, so re-checking
+// them only blocks cleanup of a comic whose title list already overlaps other entries.
+// A com_type change moves every title into a new scope, so all titles are checked then.
+func titlesNeedingDuplicateCheck(previousTitles []string, previousComType int, current domain.Comic) []string {
+	if current.ComType != previousComType {
+		return current.Titles
+	}
+	known := make(map[string]struct{}, len(previousTitles))
+	for _, title := range previousTitles {
+		known[identity.DiscoveryTitleKey(title)] = struct{}{}
+	}
+	added := make([]string, 0, len(current.Titles))
+	for _, title := range current.Titles {
+		if _, ok := known[identity.DiscoveryTitleKey(title)]; ok {
+			continue
+		}
+		added = append(added, title)
+	}
+	return added
+}
+
 func (s *ComicService) rejectDuplicate(
 	ctx context.Context,
 	repo domain.ComicRepository,
 	comic domain.Comic,
+	titles []string,
 	excludeID int,
 ) error {
-	for _, title := range comic.Titles {
+	for _, title := range titles {
 		existing, kind, found, err := s.resolver.Resolve(
 			ctx,
 			repo,

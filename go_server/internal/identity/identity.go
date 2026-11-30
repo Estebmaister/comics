@@ -15,10 +15,11 @@ const (
 )
 
 var (
-	novelMarkerRe          = regexp.MustCompile(`(?i)\(\s*novel\s*\)|-\s*novel\s*$`)
-	leadingArticleRe       = regexp.MustCompile(`(?i)^(the|a|an)\s+`)
-	nonMatchCharRe         = regexp.MustCompile(`[^a-z0-9]+`)
-	nonUnicodeMatchCharRe  = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+	novelMarkerRe         = regexp.MustCompile(`(?i)\(\s*novel\s*\)|-\s*novel\s*$`)
+	leadingArticleRe      = regexp.MustCompile(`(?i)^(the|a|an)\s+`)
+	nonMatchCharRe        = regexp.MustCompile(`[^a-z0-9]+`)
+	bracketedQualifierRe  = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)
+	nonUnicodeMatchCharRe = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 )
 
 // ScopedTitleKey is one discovery index row (scope + normalized title_key).
@@ -133,13 +134,46 @@ func TitleMatchKey(title string) string {
 
 // TitlesArePrefixMatch reports whether one normalized title key is a prefix of the
 // other (truncated publisher listings vs full title). Mirrors Python identity.py.
+//
+// Short keys (for example a one-word title like "Reincarnator") are a prefix of many
+// unrelated series, so they only match when keys are identical or the longer title is
+// the shorter one plus a parenthetical publisher qualifier ("Reincarnator (manhwa)").
+// Truncated scrape listings are long, so they keep matching through the length rule.
 func TitlesArePrefixMatch(incomingTitle string, storedTitle string) bool {
 	incomingKey := TitleMatchKey(incomingTitle)
 	storedKey := TitleMatchKey(storedTitle)
 	if incomingKey == "" || storedKey == "" {
 		return false
 	}
-	return strings.HasPrefix(storedKey, incomingKey) || strings.HasPrefix(incomingKey, storedKey)
+	if incomingKey == storedKey {
+		return true
+	}
+	shortKey, longKey := incomingKey, storedKey
+	shortTitle, longTitle := incomingTitle, storedTitle
+	if len(storedKey) < len(incomingKey) {
+		shortKey, longKey = storedKey, incomingKey
+		shortTitle, longTitle = storedTitle, incomingTitle
+	}
+	if !strings.HasPrefix(longKey, shortKey) {
+		return false
+	}
+	if len(shortKey) >= minPrefixMatchKeyLen {
+		return true
+	}
+	return isQualifiedTitleVariant(shortTitle, longTitle)
+}
+
+// minPrefixMatchKeyLen is the shortest normalized key that may prefix-match a longer
+// title without an explicit parenthetical qualifier.
+const minPrefixMatchKeyLen = 20
+
+// isQualifiedTitleVariant reports whether the two titles differ only by bracketed
+// publisher qualifiers, e.g. "Reincarnator" / "Reincarnator (manhwa)" or
+// "Estio" / "Estio [all chapters]".
+func isQualifiedTitleVariant(shortTitle string, longTitle string) bool {
+	shortBase := TitleMatchKey(bracketedQualifierRe.ReplaceAllString(shortTitle, " "))
+	longBase := TitleMatchKey(bracketedQualifierRe.ReplaceAllString(longTitle, " "))
+	return shortBase != "" && shortBase == longBase
 }
 
 func normalizeSignificantToken(word string) string {
@@ -185,12 +219,15 @@ func TitlesMatchBySignificantTokens(incomingTitle string, storedTitle string) bo
 		smaller, larger = stored, incoming
 	}
 	if len(smaller) == 1 {
-		token := ""
-		for t := range smaller {
-			token = t
+		// A lone word ("Reincarnator") appears inside many unrelated long titles, so it
+		// only matches another lone word. Article variants share the same token anyway.
+		if len(larger) != 1 {
+			return false
 		}
-		_, ok := larger[token]
-		return ok
+		for token := range smaller {
+			_, ok := larger[token]
+			return ok
+		}
 	}
 	shared := 0
 	for token := range smaller {
