@@ -1,5 +1,7 @@
 import React from 'react';
 
+import { copyToClipboard } from '../../../util/clipboard';
+
 interface CopyableSpanProps {
   textToCopy: string | number,
   textToShow?: string,
@@ -25,9 +27,8 @@ const CopyableSpan: React.FC<CopyableSpanProps> = ({
 export default CopyableSpan
 
 const handleCopyToClipboard = async (textToCopy: string) => {
-  try {
-    await navigator.clipboard.writeText(textToCopy);
-  } catch (err) {
-    console.error(`Failed to copy to clipboard (${textToCopy}): `, err);
+  const copied = await copyToClipboard(textToCopy);
+  if (!copied) {
+    console.error(`Failed to copy to clipboard (${textToCopy})`);
   }
 };
