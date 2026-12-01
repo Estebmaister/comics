@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +248,83 @@ func TestIntValueAcceptsString(t *testing.T) {
 	value, ok := intValue("7")
 	if !ok || value != 7 {
 		t.Fatalf("expected parsed string int, got ok=%v value=%d", ok, value)
+	}
+}
+
+func putComicJSON(t *testing.T, router http.Handler, id int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, "/comics/"+strconv.Itoa(id), bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	authorizeCatalogRequest(t, req, tokenutil.RoleAdmin)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	return res
+}
+
+func TestUpdateComicAcceptsPipeJoinedTitlesString(t *testing.T) {
+	router := newComicTestRouter(newTestComicService(t))
+
+	createReq := httptest.NewRequest(
+		http.MethodPost,
+		"/comics",
+		bytes.NewBufferString(`{"titles":["The former strongest hero lives as a","The former strongest hero lives as a side character"],"com_type":3}`),
+	)
+	createReq.Header.Set("Content-Type", "application/json")
+	authorizeCatalogRequest(t, createReq, tokenutil.RoleAdmin)
+	createRes := httptest.NewRecorder()
+	router.ServeHTTP(createRes, createReq)
+	if createRes.Code != http.StatusCreated {
+		t.Fatalf("create expected 201, got %d: %s", createRes.Code, createRes.Body.String())
+	}
+
+	// The edit form sends the titles box as one pipe-joined string.
+	res := putComicJSON(t, router, 1, `{"titles":"The former strongest hero lives as a side character"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("update expected 200, got %d: %s", res.Code, res.Body.String())
+	}
+	var updated struct {
+		Titles []string `json:"titles"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Titles) != 1 || updated.Titles[0] != "The former strongest hero lives as a side character" {
+		t.Fatalf("expected the truncated title to be removed, got %#v", updated.Titles)
+	}
+
+	res = putComicJSON(t, router, 1, `{"titles":"First title | Second title||  "}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("update expected 200, got %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Titles) != 2 || updated.Titles[0] != "First title" || updated.Titles[1] != "Second title" {
+		t.Fatalf("expected trimmed split titles, got %#v", updated.Titles)
+	}
+}
+
+func TestUpdateComicRejectsUnparseableTitles(t *testing.T) {
+	router := newComicTestRouter(newTestComicService(t))
+
+	createReq := httptest.NewRequest(
+		http.MethodPost,
+		"/comics",
+		bytes.NewBufferString(`{"titles":["Original"],"com_type":3}`),
+	)
+	createReq.Header.Set("Content-Type", "application/json")
+	authorizeCatalogRequest(t, createReq, tokenutil.RoleAdmin)
+	createRes := httptest.NewRecorder()
+	router.ServeHTTP(createRes, createReq)
+	if createRes.Code != http.StatusCreated {
+		t.Fatalf("create expected 201, got %d: %s", createRes.Code, createRes.Body.String())
+	}
+
+	for _, body := range []string{`{"titles":42}`, `{"titles":{"a":1}}`, `{"titles":true}`, `{"titles":"  |  "}`} {
+		res := putComicJSON(t, router, 1, body)
+		if res.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400 instead of silently ignoring titles, got %d: %s", body, res.Code, res.Body.String())
+		}
 	}
 }
 

@@ -14,6 +14,19 @@ export type ComicUpdateResult =
   | { ok: false; kind: 'server'; status: number; message: string }
   | { ok: false; kind: 'conflict'; conflict: CatalogConflictPayload };
 
+/**
+ * The edit form keeps the titles box as one pipe-joined string while typing. The API
+ * stores titles as a list, so split it back before sending.
+ */
+export const normalizeTitlesField = <T extends Record<string, unknown>>(body: T): T => {
+  if (typeof body.titles !== 'string') return body;
+  const titles = body.titles
+    .split('|')
+    .map((title) => title.trim())
+    .filter((title) => title !== '');
+  return { ...body, titles };
+};
+
 export const patchComic = async (
   comicId: number,
   body: Record<string, unknown>,
@@ -24,7 +37,7 @@ export const patchComic = async (
       `/comics/${comicId}`,
       {
         method: 'PUT',
-        body: JSON.stringify(body),
+        body: JSON.stringify(normalizeTitlesField(body)),
       },
       server,
     );

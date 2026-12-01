@@ -173,6 +173,11 @@ func updateComic(comics domain.ComicUseCase) gin.HandlerFunc {
 			return
 		}
 		patch := comicPatch(body)
+		if _, present := body["titles"]; present && patch.Titles == nil {
+			// Never silently ignore a titles value we could not read.
+			c.JSON(http.StatusBadRequest, gin.H{"message": "titles should be a list of strings"})
+			return
+		}
 		if patch.Titles != nil && !hasNonEmptyTitle(*patch.Titles) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "titles should be a non-empty list of strings"})
 			return
@@ -583,7 +588,18 @@ func intValue(value any) (int, bool) {
 	}
 }
 
+// stringSlice reads a JSON array of strings. A single string is also accepted and split
+// on "|" (blank entries dropped), because the edit form sends the titles box that way.
 func stringSlice(value any) ([]string, bool) {
+	if text, isString := value.(string); isString {
+		values := []string{}
+		for _, part := range strings.Split(text, "|") {
+			if part = strings.TrimSpace(part); part != "" {
+				values = append(values, part)
+			}
+		}
+		return values, true
+	}
 	items, ok := value.([]any)
 	if !ok {
 		return nil, false
